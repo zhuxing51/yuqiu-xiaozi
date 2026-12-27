@@ -7758,6 +7758,33 @@ button.card--power:not(:disabled):hover {
   const CODE_LEN = 6;
   const PEER_PREFIX = 'yq2-';
   const TIMEOUT = 22000;
+  // PeerJS 自带的 TURN 在部分网络（尤其是手机蜂窝网络）下拿不到 relay 候选，
+  // 两端不在同一局域网时会一直停在“寻找好友房间超时”。额外加入一个公开 TURN，
+  // 让无法直连（或只在 relay-only 策略下）的两个浏览器也能建立 DataChannel。
+  const PEER_ICE_SERVERS = [
+    { urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] },
+    {
+      urls: ['turn:eu-0.turn.peerjs.com:3478', 'turn:us-0.turn.peerjs.com:3478'],
+      username: 'peerjs',
+      credential: 'peerjsp',
+    },
+    {
+      urls: [
+        'turn:turn.evan-brass.net',
+        'turn:turn.evan-brass.net?transport=tcp',
+        'turns:turn.evan-brass.net:443?transport=tcp',
+      ],
+      username: 'guest',
+      credential: 'password',
+    },
+  ];
+
+  function peerOptions() {
+    return {
+      debug: 1,
+      config: { iceServers: JSON.parse(JSON.stringify(PEER_ICE_SERVERS)) },
+    };
+  }
 
   function randomCode() {
     let code = '';
@@ -8182,7 +8209,7 @@ button.card--power:not(:disabled):hover {
         attempts += 1;
         const code = randomCode();
         const transport = new HostTransport(code);
-        const peer = new Peer(transport.peerId, { debug: 1 });
+        const peer = new Peer(transport.peerId, peerOptions());
         transport.peer = peer;
         let settled = false;
         let timer = null;
@@ -8341,7 +8368,7 @@ button.card--power:not(:disabled):hover {
       try {
         // Supply our own guest id so joining does not depend on the PeerServer's
         // ID-allocation HTTP request; only the WebSocket registration is needed.
-        peer = new Peer(randomGuestPeerId(), { debug: 1 });
+        peer = new Peer(randomGuestPeerId(), peerOptions());
       } catch (error) {
         reject(new Error(friendlyPeerError(error, true)));
         return;
