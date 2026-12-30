@@ -6515,10 +6515,9 @@ button.card--power:not(:disabled):hover {
     const seen = new Set();
     (Array.isArray(ids) ? ids : []).forEach((id) => {
       const card = state.cards[id];
-      if (!card) return;
+      if (!card || card.kind !== 'base') return;
       card.faces.forEach((value) => {
-        const number = Math.abs(value);
-        if (Number.isInteger(number) && number >= 1 && number <= 6) seen.add(number);
+        if (Number.isInteger(value) && value >= 1 && value <= 6) seen.add(value);
       });
     });
     return seen;
@@ -9985,7 +9984,7 @@ button.card--power:not(:disabled):hover {
             +1/−1（同一张牌的两个数字）<b>5 张</b>；+2 <b>2 张</b>；−2 <b>2 张</b>；7 <b>4 张</b>；8 <b>2 张</b>。</p>
             <p>每名玩家始终保留 <b>6 张个人牌组</b>。开局时各从牌库抽 8 张，选 6 张保留，其余 2 张直接弃回牌库。整备时至少要留 1 张基础牌，并保证保留的牌里有一组能合法发球。</p>
             <p>一张牌只有<b>一面</b>：带两个数字的牌（基础牌与 +1/−1）在同一面上写有上下两个数字，可以<b>上下颠倒</b>；正常只能使用<b>上方</b>的数字。整备时（开局与中场补牌时）可以自由颠倒，锁定后只有恢复手牌时才能再颠倒。</p>
-            <p><b>开局重发：</b>开局拿到 8 张牌后，如果牌面上没有覆盖 <b>1、2、3、4、5、6</b> 的全部数字，可以点「重发八张」，把这 8 张洗回牌库再重新抽 8 张。只要新牌仍未覆盖全部数字，就可以继续重发；一旦覆盖全部数字就不能再重发。带符号的修正牌也按牌面的绝对值算数字（例如 +2、−2 都算出现了 2），7、8 不计入这六个数字。这个重发只限开局，中场补牌时不能重发。</p>
+            <p><b>开局重发：</b>开局拿到 8 张牌后，只看其中的<b>基础牌</b>：如果这些基础牌的牌面数字没有覆盖 <b>1、2、3、4、5、6</b> 的全部，可以点「重发八张」，把这 8 张洗回牌库再重新抽 8 张。只要新牌里的基础牌仍未覆盖全部数字，就可以继续重发；一旦覆盖全部数字就不能再重发。+2、−2、+1、−1、7、8 这些修正牌或重击牌都不计入这六个数字。这个重发只限开局，中场补牌时不能重发。</p>
           </div>
         </div>
         <div class="rule">
@@ -10382,7 +10381,7 @@ button.card--power:not(:disabled):hover {
         const canRedeal = initial && E.canRedealInitialHand(game, player);
         const title = initial ? '开局整备' : '补牌整备';
         const subtitle = initial
-          ? '从牌库抽到 8 张：选 2 张弃回牌库，保留 6 张作为初始手牌；这 6 张里至少要有 1 张基础牌和一组能合法发球的牌。如果这 8 张的牌面没有覆盖 1–6 的全部数字，可以点「重发八张」；只要新牌仍未覆盖全部数字，就可以继续重发。'
+          ? '从牌库抽到 8 张：选 2 张弃回牌库，保留 6 张作为初始手牌；这 6 张里至少要有 1 张基础牌和一组能合法发球的牌。如果这 8 张里的基础牌没有覆盖 1–6 的全部数字，可以点「重发八张」；只要新牌仍未覆盖全部数字，就可以继续重发。'
           : '败者弃牌后，你从牌库补了 3 张，现在共有 8 张：选 2 张弃回牌库，保留 6 张带入下一球；这 6 张里至少要有 1 张基础牌和一组能合法发球的牌。';
         const note = opts.note;
         const playerLabel =
@@ -10412,7 +10411,7 @@ button.card--power:not(:disabled):hover {
           </div>
           ${
             initial
-              ? `<p class="build-number-note">牌面数字：${
+              ? `<p class="build-number-note">基础牌数字：${
                   missingNumbers.length
                     ? `缺少 <b>${missingNumbers.join('、')}</b>，可以重发八张`
                     : '<b>1–6 已全部出现</b>，不能再重发'
