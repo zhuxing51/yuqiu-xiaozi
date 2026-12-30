@@ -2765,6 +2765,22 @@ button.card--power:not(:disabled):hover {
   gap: 7px;
 }
 
+.build-number-note {
+  margin: -1px 0 7px;
+  padding: 6px 10px;
+  border-left: 3px solid var(--teal);
+  border-radius: 0 10px 10px 0;
+  background: rgba(42, 184, 163, 0.08);
+  color: var(--ink-soft);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.5;
+}
+
+.build-number-note b {
+  color: var(--green-700);
+}
+
 .pick-grid {
   display: flex;
   flex-wrap: wrap;
@@ -6139,6 +6155,8 @@ button.card--power:not(:disabled):hover {
   const MAX_STAMINA = 12;
   const MAX_CONTROL = 6;
   const START_STAMINA = 10;
+  const SECOND_PLAYER_START_STAMINA = START_STAMINA + 1;
+  const SECOND_PLAYER_RECOVERY_BONUS = 1;
   const START_CONTROL = 3;
   const HAND_SIZE = 6;
   const RECEIVE_TIME = 3;
@@ -6197,6 +6215,10 @@ button.card--power:not(:disabled):hover {
 
   function isEightCard(card) {
     return Boolean(card) && card.kind === 'power' && card.faces[0] === 8;
+  }
+
+  function isMinusTwoCard(card) {
+    return Boolean(card) && card.kind === 'mod' && card.faces.length === 1 && card.faces[0] === -2;
   }
 
   function cardsUseEight(state, cards) {
@@ -6405,7 +6427,8 @@ button.card--power:not(:disabled):hover {
       pools: [[], []],
       hand: [[], []],
       discard: [[], []],
-      stamina: [START_STAMINA, START_STAMINA],
+      // The first server is 橙方 (seat 0); 青方 (seat 1) is the opening receiver.
+      stamina: [START_STAMINA, SECOND_PLAYER_START_STAMINA],
       control: [START_CONTROL, START_CONTROL],
       score: [0, 0],
       server: 0,
@@ -6429,12 +6452,7 @@ button.card--power:not(:disabled):hover {
     };
 
     state.library = buildLibrary(state, rng);
-    const candidates = [[], []];
-    for (let player = 0; player < 2; player += 1) {
-      for (let i = 0; i < 8; i += 1) candidates[player].push(state.library.shift());
-      ensureBaseInGroup(state, candidates[player], rng);
-      ensureServeAssetInGroup(state, candidates[player], rng);
-    }
+    const candidates = [dealInitialEight(state, rng), dealInitialEight(state, rng)];
     state.build = {
       stage: 'initial',
       committed: [false, false],
@@ -6484,6 +6502,59 @@ button.card--power:not(:disabled):hover {
     const drawn = [];
     for (let i = 0; i < count; i += 1) drawn.push(state.library.shift());
     return drawn;
+  }
+
+  function dealInitialEight(state, rng) {
+    const group = drawCards(state, rng, 8);
+    ensureBaseInGroup(state, group, rng);
+    ensureServeAssetInGroup(state, group, rng);
+    return group;
+  }
+
+  function initialHandNumberSet(state, ids) {
+    const seen = new Set();
+    (Array.isArray(ids) ? ids : []).forEach((id) => {
+      const card = state.cards[id];
+      if (!card) return;
+      card.faces.forEach((value) => {
+        const number = Math.abs(value);
+        if (Number.isInteger(number) && number >= 1 && number <= 6) seen.add(number);
+      });
+    });
+    return seen;
+  }
+
+  function missingInitialNumbers(state, player) {
+    const ids =
+      state && state.build && Array.isArray(state.build.candidates[player])
+        ? state.build.candidates[player]
+        : [];
+    const seen = initialHandNumberSet(state, ids);
+    return [1, 2, 3, 4, 5, 6].filter((value) => !seen.has(value));
+  }
+
+  function canRedealInitialHand(state, player) {
+    if (!state || state.phase !== 'build' || !state.build || state.build.stage !== 'initial') {
+      return false;
+    }
+    if (state.build.committed[player]) return false;
+    const candidates = state.build.candidates[player];
+    if (!Array.isArray(candidates) || candidates.length !== 8) return false;
+    return missingInitialNumbers(state, player).length > 0;
+  }
+
+  function redealInitialHand(state, player, rng) {
+    assert(state && state.phase === 'build' && state.build, '现在不是开局整备阶段');
+    assert(state.build.stage === 'initial', '只有开局整备可以重发八张');
+    assert(!state.build.committed[player], '你已经完成开局整备了');
+    const previous = state.build.candidates[player];
+    assert(Array.isArray(previous) && previous.length === 8, '开局的 8 张牌不正确');
+    assert(canRedealInitialHand(state, player), '这 8 张已经包含 1–6 的全部数字，不能重发');
+    const useRng = rng || Math.random;
+    returnCardsToLibrary(state, previous, useRng);
+    const candidates = dealInitialEight(state, useRng);
+    state.build.candidates[player] = candidates;
+    return { previous: previous.slice(), candidates: candidates.slice() };
   }
 
   function commitSetupSelection(state, player, keepIds, rng) {
@@ -6717,7 +6788,7 @@ button.card--power:not(:disabled):hover {
     return { skipped: true };
   }
 
-  function buildShotOptions(state, player, landingZone) {
+  function buildShotOptions(state, player, landingZone, rules) {
     const pos = state.positions[player];
     if (landingZone !== pos && landingZone !== pos + 1) return [];
     const adj = landingZone === pos ? -1 : 1;
@@ -6727,12 +6798,22 @@ button.card--power:not(:disabled):hover {
     const powers = hand.filter((card) => card.kind === 'power');
     const options = [];
     const seen = new Set();
+    const allowMinusTwoZero = Boolean(rules && rules.allowMinusTwoZero);
 
     function push(kind, cards, value, extra, baseValue, modId, modValue) {
       const landing = value - landingZone;
-      const outOfBounds = landing < 1 || landing > 6;
+      const usesMinusTwo = cards.some((id) => isMinusTwoCard(state.cards[id]));
+      const zeroByMinusTwo =
+        allowMinusTwoZero &&
+        landing === 0 &&
+        usesMinusTwo;
+      const outOfBounds = (landing < 1 || landing > 6) && !zeroByMinusTwo;
       const adjustedLanding = landing + adj;
-      if (outOfBounds && (adjustedLanding < 1 || adjustedLanding > 6)) return;
+      const adjustedZeroByMinusTwo =
+        allowMinusTwoZero && usesMinusTwo && adjustedLanding === 0;
+      if (outOfBounds && (adjustedLanding < 1 || adjustedLanding > 6) && !adjustedZeroByMinusTwo) {
+        return;
+      }
       const key = [kind].concat(cards.slice().sort()).join('|');
       if (seen.has(key)) return;
       seen.add(key);
@@ -6751,10 +6832,13 @@ button.card--power:not(:disabled):hover {
         origin: landingZone,
         landing,
         outOfBounds,
+        zeroByMinusTwo,
+        usesMinusTwo,
         time: RECEIVE_TIME - extra,
         extra,
         controlAdj: adj,
-        canControl: adjustedLanding >= 1 && adjustedLanding <= 6,
+        canControl:
+          (adjustedLanding >= 1 && adjustedLanding <= 6) || adjustedZeroByMinusTwo,
       });
     }
 
@@ -6811,7 +6895,7 @@ button.card--power:not(:disabled):hover {
   function getHitOptions(state, player) {
     if (state.phase !== 'receive' || state.current !== player) return [];
     if (!state.ball || state.ball.side !== player) return [];
-    return buildShotOptions(state, player, state.ball.zone);
+    return buildShotOptions(state, player, state.ball.zone, { allowMinusTwoZero: true });
   }
 
   function getServeOptions(state) {
@@ -6829,7 +6913,8 @@ button.card--power:not(:disabled):hover {
     const option = options.find((item) => sameCards(item.cards, cards));
     if (!option) return null;
     const adjLanding = option.landing + option.controlAdj;
-    if (adjLanding < 1 || adjLanding > 6) {
+    const zeroAllowed = !serving && option.usesMinusTwo && adjLanding === 0;
+    if ((adjLanding < 1 || adjLanding > 6) && !zeroAllowed) {
       return {
         possible: false,
         option,
@@ -6876,7 +6961,10 @@ button.card--power:not(:disabled):hover {
   }
 
   function resolveShotState(state, player, finalLanding, cards) {
-    const out = finalLanding < 1 || finalLanding > 6;
+    const zeroByMinusTwo = Boolean(
+      finalLanding === 0 && state.lastShot && state.lastShot.zeroByMinusTwo
+    );
+    const out = (finalLanding < 1 || finalLanding > 6) && !zeroByMinusTwo;
     const penalty = cardsUseEight(state, cards) && state.hand[player].length > 0;
     if (state.lastShot) state.lastShot.out = out;
     if (out) {
@@ -6984,6 +7072,7 @@ button.card--power:not(:disabled):hover {
       fromSide: player,
       fromZone: landingZone,
       landing: finalLanding,
+      zeroByMinusTwo: finalLanding === 0 && option.cards.some((id) => isMinusTwoCard(state.cards[id])),
       toSide: 1 - player,
       toZone: finalLanding,
       time: option.time,
@@ -7156,6 +7245,8 @@ button.card--power:not(:disabled):hover {
       7 + Math.floor(handCounts[0] / 2),
       7 + Math.floor(handCounts[1] / 2),
     ];
+    // The previous rally's winner receives next rally (后手), so they get +1 recovery.
+    gains[winner] += SECOND_PLAYER_RECOVERY_BONUS;
     state.stamina = state.stamina.map((value, i) => Math.min(MAX_STAMINA, value + gains[i]));
     const scoreBefore = state.score.slice();
     state.score[winner] += 1;
@@ -7173,6 +7264,7 @@ button.card--power:not(:disabled):hover {
       staminaBefore,
       staminaGain: gains,
       staminaAfter: state.stamina.slice(),
+      secondPlayerBonus: { player: winner, amount: SECOND_PLAYER_RECOVERY_BONUS },
     };
     state.hand = [[], []];
     state.discard = [[], []];
@@ -7672,6 +7764,8 @@ button.card--power:not(:disabled):hover {
     MAX_CONTROL,
     MAX_STAT: MAX_STAMINA,
     START_STAMINA,
+    SECOND_PLAYER_START_STAMINA,
+    SECOND_PLAYER_RECOVERY_BONUS,
     START_CONTROL,
     HAND_SIZE,
     RECEIVE_TIME,
@@ -7690,6 +7784,10 @@ button.card--power:not(:disabled):hover {
     cardKindLabel,
     cardText,
     gapText,
+    initialHandNumberSet,
+    missingInitialNumbers,
+    canRedealInitialHand,
+    redealInitialHand,
     commitSetupSelection,
     commitBans,
     canBanCard,
@@ -7941,6 +8039,11 @@ button.card--power:not(:disabled):hover {
     if (type === 'rematch') {
       if (state.phase !== 'ended') throw new Error('本场还没有结束');
       room.state = E.createGame({ mode: 'online' });
+      return;
+    }
+
+    if (type === 'redeal') {
+      E.redealInitialHand(state, seat, Math.random);
       return;
     }
 
@@ -9576,7 +9679,7 @@ button.card--power:not(:disabled):hover {
         }${optionUsesEight(game, serveMatch.cards) ? ' · 8 的代价：之后弃 1 张手牌' : ''}。`;
       } else if (chosen.length === 0) {
         hint = E.getServeOptions(game).length
-          ? '发球和正常击球一样：球在发球方 3，选牌打出去，落点 = 距离 − 3；7/8、修正牌和同数扣杀都可以用。'
+          ? '发球和正常击球用同一套选牌：球在发球方 3，落点 = 距离 − 3；7/8、修正牌和同数扣杀都可以用（−2 的落点 0 特例只用于接球击球，不适用于发球）。'
           : '当前手牌没有合法发球组合。';
       } else {
         hintWarn = true;
@@ -9602,7 +9705,7 @@ button.card--power:not(:disabled):hover {
             : '';
         hint = `击球距离 <strong>${hitMatch.value}</strong> − 球位 <strong>${hitMatch.origin}</strong> = 落点 <strong>${hitMatch.landing}</strong>${
           hitMatch.kind === 'smash' ? ` · 对手 ${hitMatch.time} 次移动` : ''
-        }${controlHint}${
+        }${controlHint}${hitMatch.usesMinusTwo ? ' · −2 特例：落点 0 算过网' : ''}${
           hitMatch.outOfBounds ? ' · 不控球或控球失败会出界' : ''
         }${hitMatch.modId ? ' · 含修正牌' : ''}${moveNote}${
           optionUsesEight(game, hitMatch.cards) ? ' · 8 的代价：之后弃 1 张手牌' : ''
@@ -9870,7 +9973,7 @@ button.card--power:not(:disabled):hover {
           <div>
             <h3>胜负与数值</h3>
             <p>每一球从发球开始，谁接不到球谁丢分。<b>先赢 3 球</b>的人赢下整场。第一球由橙方发球；之后每球由上一球的<b>败者</b>发球。</p>
-            <p>开局：<b>体力 10、掌控力 3</b>。体力上限 <b>12</b>，掌控力上限 <b>6</b>。</p>
+            <p>开局：先手橙方 <b>体力 10</b>，后手青方 <b>体力 11</b>，掌控力各 <b>3</b>。体力上限 <b>12</b>，掌控力上限 <b>6</b>。</p>
           </div>
         </div>
         <div class="rule">
@@ -9882,6 +9985,7 @@ button.card--power:not(:disabled):hover {
             +1/−1（同一张牌的两个数字）<b>5 张</b>；+2 <b>2 张</b>；−2 <b>2 张</b>；7 <b>4 张</b>；8 <b>2 张</b>。</p>
             <p>每名玩家始终保留 <b>6 张个人牌组</b>。开局时各从牌库抽 8 张，选 6 张保留，其余 2 张直接弃回牌库。整备时至少要留 1 张基础牌，并保证保留的牌里有一组能合法发球。</p>
             <p>一张牌只有<b>一面</b>：带两个数字的牌（基础牌与 +1/−1）在同一面上写有上下两个数字，可以<b>上下颠倒</b>；正常只能使用<b>上方</b>的数字。整备时（开局与中场补牌时）可以自由颠倒，锁定后只有恢复手牌时才能再颠倒。</p>
+            <p><b>开局重发：</b>开局拿到 8 张牌后，如果牌面上没有覆盖 <b>1、2、3、4、5、6</b> 的全部数字，可以点「重发八张」，把这 8 张洗回牌库再重新抽 8 张。只要新牌仍未覆盖全部数字，就可以继续重发；一旦覆盖全部数字就不能再重发。带符号的修正牌也按牌面的绝对值算数字（例如 +2、−2 都算出现了 2），7、8 不计入这六个数字。这个重发只限开局，中场补牌时不能重发。</p>
           </div>
         </div>
         <div class="rule">
@@ -9889,8 +9993,8 @@ button.card--power:not(:disabled):hover {
           <div>
             <h3>站位与接球范围</h3>
             <p>每半场沿边线标有 <b>0–6</b> 的数字点，其中 0 是球网边的边界点。球员的站位在数字点<b>之间</b>，用「0–1」「2–3」「5–6」这样的区间表示；开局双方都站在 <b>2–3</b> 之间，每球结束复原。</p>
-            <p>站在两个数字点之间时，<b>接球范围就是前后两个数字点</b>。例如站在 3–4，只能接落在 3 或 4 的球；球落在 3 视为在身前，落在 4 视为在身后。球落在别的数字点，必须先移动。球的合法落点仍然是 <b>1–6</b>，0 只是站位边界，不是球的落点；站在 0–1 时只能接落点 1。</p>
-            <p><b>发球：</b>双方先站在 2–3，球放在发球方自己半场的 <b>3</b>。发球和正常击球完全一样：落点 = 击球距离 − 3，最终必须落在 1–6；7/8、修正牌、同数扣杀和控球都可以使用。若原落点是 0 或 7，但控球成功可以救回 1 或 6，也可以冒险发球，失败会出界失分（见第 5、6 条）。发球前没有移动机会，发球后可以正常跟进。</p>
+            <p>站在两个数字点之间时，<b>接球范围就是前后两个数字点</b>。例如站在 3–4，只能接落在 3 或 4 的球；球落在 3 视为在身前，落在 4 视为在身后。球落在别的数字点，必须先移动。通常球的合法落点是 <b>1–6</b>，0 只是站位边界；只有接球击球时带上 −2，落点 0 才合法且算出过网（见第 5 条）。站在 0–1 时通常只能接落点 1，但 −2 打出的合法落点 0 也能接。</p>
+            <p><b>发球：</b>双方先站在 2–3，球放在发球方自己半场的 <b>3</b>。发球和正常击球使用同一套规则：落点 = 击球距离 − 3，最终必须落在 1–6（−2 的落点 0 特例不适用于发球）；7/8、修正牌、同数扣杀和控球都可以使用。若原落点是 0 或 7，但控球成功可以救回 1 或 6，也可以冒险发球，失败会出界失分（见第 5、6 条）。发球前没有移动机会，发球后可以正常跟进。</p>
             <p><b>接球：</b>你有 <b>3 次移动机会</b>（对方扣杀会减少），在接球阶段移动、恢复手牌，然后击球。<b>跟进：</b>击球后还能再移动一次（可选），之后轮到对手接球。</p>
           </div>
         </div>
@@ -9912,6 +10016,7 @@ button.card--power:not(:disabled):hover {
           <div>
             <h3>击球与落点</h3>
             <p><b>击球距离 = 基础牌朝上的数字 + 修正牌朝上的数字（至多 1 张）+ 控球调整（可选）</b>。落点 = 击球距离 − 球位 L；通常情况下落点必须在 1–6，否则不能这样打。例外：如果未调整的落点是 <b>0 或 7</b>，但控球成功后会变成 1 或 6，则允许打出并尝试控球；<b>不控球或控球失败就是出界，你输掉这一球</b>。</p>
+            <p><b>−2 的加强：</b>在接球阶段击球时，只要所选组合包含一张 <b>−2</b> 修正牌，本次击球就允许落在 <b>0</b>，并且算过网、不判出界，不需要靠控球救回；其他落点仍须合法。这个特例不适用于发球。</p>
             <p><b>8 的代价：</b>用 8 发球或击球后，只要手里还有牌，就必须弃 1 张手牌进入公开弃牌区。即使这一球出界也照样弃；如果 8 是手里的最后一张牌，则没有牌可弃。</p>
             <p>7、8 是重击牌，只能单独用于击球，不能搭配修正牌。</p>
             <p>把 2–3 张基础牌（可以带 1 张修正牌，修正其中任意一张）修正成<b>相同数字</b>一起打出，就是<b>扣杀</b>：2 张让对手的移动机会 −1，3 张 −2。正常击球时对手有 3 次移动机会；扣杀发球同样会减少对方接球时间。</p>
@@ -9927,8 +10032,8 @@ button.card--power:not(:disabled):hover {
             <h3>控球判定</h3>
             <p>因为站位在两个数字点之间、接球范围就是前后两个点：球落在后方的数字点（<b>身后</b>）时，控球成功会让本次击球距离 <b>+1</b>；球落在前方的数字点（<b>身前</b>）时，成功会让距离 <b>−1</b>。合法接球时通常都可以尝试控球。</p>
             <p>发球时球在发球方的 3，发球方站在 2–3，所以球在发球方身后，控球成功会让发球距离 <b>+1</b>。发球没有移动阶段，不会因剩余移动获得掌控力，但可以消耗已有的掌控力。</p>
-            <p>掷 1d6，点数 + 消耗的掌控力 <b>≥ 5</b> 即成功；每次最多消耗 3 点，每点让成功率 +1/6（基础 1/3）。失败没有调整，仍按原距离击球；消耗的掌控力不退回。如果原落点是 0 或 7，则失败后直接出界失分。</p>
-            <p>若调整后的落点会超出 1–6，则不能进行这次控球判定。</p>
+            <p>掷 1d6，点数 + 消耗的掌控力 <b>≥ 5</b> 即成功；每次最多消耗 3 点，每点让成功率 +1/6（基础 1/3）。失败没有调整，仍按原距离击球；消耗的掌控力不退回。如果原落点是 0 或 7（且没有 −2 的合法 0 落点特例），则失败后直接出界失分。</p>
+            <p>通常若调整后的落点超出 1–6，则不能进行这次控球判定；接球击球包含 −2 时，调整后的落点可以是合法的 0。</p>
           </div>
         </div>
         <div class="rule">
@@ -9944,7 +10049,7 @@ button.card--power:not(:disabled):hover {
           <div class="rule__num">8</div>
           <div>
             <h3>中场调整</h3>
-            <p>每球结束、比赛未结束时：双方站位复原，体力 <b>基础 +7</b>，上一球每剩 2 张手牌再 <b>+1</b>（上限 12）；上一球<b>败者</b>获得下一球发球权。</p>
+            <p>每球结束、比赛未结束时：双方站位复原，体力 <b>基础 +7</b>，上一球每剩 2 张手牌再 <b>+1</b>（上限 12）；下一球的<b>后手</b>（也就是上一球的胜者）还会额外恢复 <b>+1</b> 体力；上一球<b>败者</b>获得下一球发球权。开局第一球则由青方作为后手，初始体力 11（橙方先手 10）。</p>
             <p>双方各自的 6 张个人牌组合并本球使用过的牌，一起进入中场调整。败者从<b>自己与对手各 6 张牌组</b>中各弃 1 张；弃牌时双方牌组公开，被弃的牌回到牌库。</p>
             <p>随后双方各从牌库<b>抽 3 张、再弃 2 张回牌库</b>，仍保留 6 张，并可在此时上下颠倒自己的牌。保留的 6 张里至少要留 1 张基础牌，并且至少要有一组合法发球（球位在发球方 3，成功控球后能落在 1–6）；败者也不能弃掉某一方最后一张基础牌。如果这组发球需要依赖控球才能救回，它仍然合法，但失败会出界；推荐选牌与电脑会尽量保留不依赖控球的发球。</p>
           </div>
@@ -10096,7 +10201,7 @@ button.card--power:not(:disabled):hover {
     const stamina = [0, 1]
       .map(
         (player) =>
-          `<span class="break-summary__chip" title="基础 +7，上一球每剩 2 张手牌额外 +1">${icon('bolt')}${esc(
+          `<span class="break-summary__chip" title="基础 +7，上一球每剩 2 张手牌额外 +1；后手（上一球胜者）再 +1">${icon('bolt')}${esc(
             actorName(player)
           )} 体力 +${last.staminaGain[player]} → ${last.staminaAfter[player]}</span>`
       )
@@ -10239,14 +10344,15 @@ button.card--power:not(:disabled):hover {
   function openPrepOverlay(player, options) {
     const opts = options || {};
     return new Promise((resolve) => {
-      const game = opts.draft || app.game;
+      let game = opts.draft || app.game;
       const initial = game.build.stage === 'initial';
-      const offerIds = initial
+      let offerIds = initial
         ? game.build.candidates[player].slice()
         : game.pools[player].slice();
       const drawnIds = new Set(initial ? [] : game.build.draws[player] || []);
       const discardIds = new Set();
       let submitting = false;
+      let redealing = false;
       const modal = openLayered('', { className: 'modal--wide' });
 
       function render() {
@@ -10272,9 +10378,11 @@ button.card--power:not(:disabled):hover {
         const baseOk = keptBases >= 1;
         const serveOk = E.handCanServe(game, keepIds);
         const ready = discardIds.size === 2 && baseOk && serveOk;
+        const missingNumbers = initial ? E.missingInitialNumbers(game, player) : [];
+        const canRedeal = initial && E.canRedealInitialHand(game, player);
         const title = initial ? '开局整备' : '补牌整备';
         const subtitle = initial
-          ? '从牌库抽到 8 张：选 2 张弃回牌库，保留 6 张作为初始手牌；这 6 张里至少要有 1 张基础牌和一组能合法发球的牌。'
+          ? '从牌库抽到 8 张：选 2 张弃回牌库，保留 6 张作为初始手牌；这 6 张里至少要有 1 张基础牌和一组能合法发球的牌。如果这 8 张的牌面没有覆盖 1–6 的全部数字，可以点「重发八张」；只要新牌仍未覆盖全部数字，就可以继续重发。'
           : '败者弃牌后，你从牌库补了 3 张，现在共有 8 张：选 2 张弃回牌库，保留 6 张带入下一球；这 6 张里至少要有 1 张基础牌和一组能合法发球的牌。';
         const note = opts.note;
         const playerLabel =
@@ -10293,8 +10401,24 @@ button.card--power:not(:disabled):hover {
             <div class="build-tools">
               <button class="btn btn-ghost btn-small" type="button" data-prep-auto>${icon('spark')}帮我选</button>
               <button class="btn btn-ghost btn-small" type="button" data-prep-clear>清空</button>
+              ${
+                initial
+                  ? `<button class="btn btn-ghost btn-small" type="button" data-prep-redeal ${
+                      canRedeal && !submitting && !redealing ? '' : 'disabled'
+                    } title="只有开局 8 张没有覆盖 1–6 的全部数字时才能重发；中场补牌不能重发">${icon('refresh')}重发八张</button>`
+                  : ''
+              }
             </div>
           </div>
+          ${
+            initial
+              ? `<p class="build-number-note">牌面数字：${
+                  missingNumbers.length
+                    ? `缺少 <b>${missingNumbers.join('、')}</b>，可以重发八张`
+                    : '<b>1–6 已全部出现</b>，不能再重发'
+                }</p>`
+              : ''
+          }
           ${
             !baseOk
               ? '<div class="pick-warning">保留的 6 张里至少要留下 1 张基础牌。</div>'
@@ -10315,13 +10439,13 @@ button.card--power:not(:disabled):hover {
                 : `当前保留 <b>${keepCards.length}</b> 张 · 还需再选 <b>${2 - discardIds.size}</b> 张弃牌`
             }</span>
             <button class="btn btn-primary btn-hero" type="button" data-prep-confirm ${
-              ready && !submitting ? '' : 'disabled'
+              ready && !submitting && !redealing ? '' : 'disabled'
             }>${icon('check')}${initial ? '确认初始手牌' : '确认带入下一球'}</button>
           </div>`;
       }
 
       function handleClick(event) {
-        if (submitting) return;
+        if (submitting || redealing) return;
         const flip = event.target.closest('[data-prep-flip]');
         if (flip) {
           event.preventDefault();
@@ -10371,6 +10495,40 @@ button.card--power:not(:disabled):hover {
           discardIds.clear();
           SFX.click();
           render();
+          return;
+        }
+        const redeal = event.target.closest('[data-prep-redeal]');
+        if (redeal) {
+          if (!initial || redealing || submitting) return;
+          if (!E.canRedealInitialHand(game, player)) {
+            showToast('这 8 张牌的牌面已经包含 1–6 的全部数字，不能再重发', 'error', 2000);
+            return;
+          }
+          redealing = true;
+          render();
+          Promise.resolve()
+            .then(() => (opts.redeal ? opts.redeal() : E.redealInitialHand(game, player, Math.random) && game))
+            .then((nextGame) => {
+              if (nextGame && nextGame.build && Array.isArray(nextGame.build.candidates[player])) {
+                game = nextGame;
+              } else if (opts.redeal) {
+                redealing = false;
+                render();
+                return;
+              }
+              offerIds = game.build.candidates[player].slice();
+              discardIds.clear();
+              drawnIds.clear();
+              redealing = false;
+              SFX.card();
+              render();
+              showToast('已重发八张；若仍缺少 1–6 中的数字还可以再次申请', 'info', 2200);
+            })
+            .catch((error) => {
+              redealing = false;
+              render();
+              showToast(error.message || '重发八张失败', 'error', 2600);
+            });
           return;
         }
         const confirm = event.target.closest('[data-prep-confirm]');
@@ -10713,6 +10871,7 @@ button.card--power:not(:disabled):hover {
       const preview = E.getControlPreview(game, player, option.cards);
       const controlPossible = Boolean(preview && preview.possible);
       const actionWord = serving ? '发球' : '击球';
+      const usesMinusTwo = !serving && Boolean(option.usesMinusTwo);
       const eightPenalty = option.cards.some((id) => isEightCard(game.cards[id]));
       let useControl = Boolean(option.outOfBounds && controlPossible);
       let spend = 0;
@@ -10762,10 +10921,11 @@ button.card--power:not(:disabled):hover {
         ]
           .filter(Boolean)
           .join('');
+        const validLanding = (value) => (value >= 1 && value <= 6) || (usesMinusTwo && value === 0);
         const landingText = (value) =>
-          `<b>${value}</b>${value < 1 || value > 6 ? '（出界）' : ''}`;
+          `<b>${value}</b>${validLanding(value) ? '' : '（出界）'}`;
         const landingWithNote = (value, note) =>
-          `<b>${value}</b>（${[note, value < 1 || value > 6 ? '出界' : '']
+          `<b>${value}</b>（${[note, validLanding(value) ? '' : '出界']
             .filter(Boolean)
             .join('，')}）`;
         let controlHtml = '';
@@ -10825,7 +10985,9 @@ button.card--power:not(:disabled):hover {
         const modalSub = [
           option.outOfBounds
             ? `本球不控球或控球失败会出界；控球成功可落在 ${preview ? preview.adjLanding : '1–6'}。`
-            : '落点必须在 1–6 之间。确认后才会结算控球骰。',
+            : usesMinusTwo
+              ? '已选 −2：本球可以落在 0 且算过网；确认后才会结算控球骰。'
+              : '落点必须在 1–6 之间。确认后才会结算控球骰。',
           eightPenalty ? '8 的代价：打出后需弃 1 张手牌。' : '',
         ]
           .filter(Boolean)
@@ -12465,6 +12627,18 @@ button.card--power:not(:disabled):hover {
         draft,
         summary,
         note,
+        redeal: async () => {
+          if (epoch !== app.epoch || app.online !== online || !online.active) return null;
+          setBusy(true);
+          try {
+            await onlineAction(epoch, { type: 'redeal' });
+            if (epoch !== app.epoch || app.online !== online) return null;
+            renderAll();
+            return E.cloneState(app.game);
+          } finally {
+            if (epoch === app.epoch && app.online === online) setBusy(false);
+          }
+        },
         submit: async (selection) => {
           if (epoch !== app.epoch || app.online !== online || !online.active) return false;
           setBusy(true);
